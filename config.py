@@ -57,3 +57,8 @@ def save_state():
             json.dump(state["programmations"], f)
     except Exception as e:
         print("Erreur sauvegarde programmations:", e)
+
+# Configuration Adafruit IO pour Google Home
+ADAFRUIT_USERNAME = 'valenting'
+ADAFRUIT_KEY = 'aio_cBtn06Yy6qDKd66xgHrI5Phem5wZ'
+ADAFRUIT_FEED = 'ruban-led'
