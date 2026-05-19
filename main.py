@@ -10,11 +10,18 @@ import animations
 from sinricpro import SinricPro
 from sinricpro.devices.sinricpro_light import SinricProLight
 
+# Correctif pour un bug d'initialisation et de typo du SDK Sinric Pro officiel
+try:
+    SinricProLight.send_color_temperature_event_callback = SinricProLight.set_send_color_temperature_event_callback
+except AttributeError:
+    pass
+
 # --- CALLBACKS SINRIC PRO (GOOGLE HOME) ---
 
-async def on_power_state_callback(device_id: str, state: bool) -> bool:
+async def on_power_state_callback(device_id: str, state) -> bool:
     print(f"SinricPro commande power: {state}")
-    if state:
+    is_on = (state == "On" or state is True)
+    if is_on:
         config.state["mode"] = "couleur"
         # Si la couleur était éteinte, on met du blanc par défaut
         if config.state["color"] == [0, 0, 0]:
@@ -39,6 +46,39 @@ async def on_color_callback(device_id: str, color: dict) -> bool:
     config.state["mode"] = "couleur"
     config.save_state()
     return True
+
+async def on_color_temperature_callback(device_id: str, color_temperature: int) -> bool:
+    print(f"SinricPro commande temperature couleur: {color_temperature}K")
+    # Pour un ruban de LEDs RGB simple, on passe en blanc pur
+    config.state["color"] = [255, 255, 255]
+    config.state["mode"] = "couleur"
+    config.save_state()
+    return True
+
+async def on_increase_color_temperature_callback(device_id: str, value) -> bool:
+    print("SinricPro commande augmenter temperature couleur")
+    config.state["color"] = [255, 255, 255]
+    config.state["mode"] = "couleur"
+    config.save_state()
+    return True
+
+async def on_decrease_color_temperature_callback(device_id: str, value) -> bool:
+    print("SinricPro commande diminuer temperature couleur")
+    config.state["color"] = [255, 255, 255]
+    config.state["mode"] = "couleur"
+    config.save_state()
+    return True
+
+async def on_set_mode_callback(device_id: str, mode: str) -> bool:
+    print(f"SinricPro commande mode: {mode}")
+    mode_propre = mode.strip().lower()
+    modes_valides = ['eteint', 'couleur', 'degrade', 'arcenciel', 'rave', 'auto', 'respiration', 'meteore', 'stroboscope', 'luminosite']
+    if mode_propre in modes_valides:
+        config.state["mode"] = mode_propre
+        config.save_state()
+        print(f"Mode mis à jour via SinricPro: {mode_propre}")
+        return True
+    return False
 
 # --- TÂCHES ASYNCHRONES ---
 
@@ -179,11 +219,17 @@ async def main():
         sinricpro_light.on_power_state(on_power_state_callback)
         sinricpro_light.on_brightness(on_brightness_callback)
         sinricpro_light.on_color(on_color_callback)
+        sinricpro_light.on_color_temperature(on_color_temperature_callback)
+        sinricpro_light.on_increase_color_temperature(on_increase_color_temperature_callback)
+        sinricpro_light.on_decrease_color_temperature(on_decrease_color_temperature_callback)
+        
+        # Enregistrement du callback de mode (ModeController)
+        sinricpro_light.on_set_mode_callback = on_set_mode_callback
         
         sinricpro.add_device(sinricpro_light)
         
         # Démarre la connexion websocket asynchrone en arrière-plan
-        sinricpro.start(config.SINRIC_APP_KEY, config.SINRIC_APP_SECRET)
+        sinricpro.start(config.SINRIC_APP_KEY, config.SINRIC_APP_SECRET, enable_log=True)
         print("Sinric Pro démarré !")
     else:
         print("Sinric Pro non configuré (identifiants par défaut).")
