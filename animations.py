@@ -222,4 +222,12 @@ def update_leds(compteurArcEnCiel, ticks_ms):
             for i in range(num_leds):
                 np_obj[i] = active_color
 
+    # Application de la luminosité globale (0-100)
+    brightness = config.state.get("brightness", 100)
+    if brightness < 100:
+        factor = brightness / 100.0
+        for i in range(num_leds):
+            r, g, b = np_obj[i]
+            np_obj[i] = (int(r * factor), int(g * factor), int(b * factor))
+
     np_obj.write()

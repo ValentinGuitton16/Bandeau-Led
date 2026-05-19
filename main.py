@@ -3,103 +3,56 @@ import time
 import json
 import machine
 import neopixel
+import uasyncio
 import config
 import wifi
 import animations
-from umqtt.simple import MQTTClient
+from sinricpro import SinricPro
+from sinricpro.devices.sinricpro_light import SinricProLight
 
-# --- CONFIGURATION ET GESTION MQTT (GOOGLE HOME) ---
-mqtt_client = None
-last_mqtt_check = 0
-last_mqtt_ping = 0
-mqtt_subscribed_topic = None
+# --- CALLBACKS SINRIC PRO (GOOGLE HOME) ---
 
-def mqtt_callback(topic, msg):
-    try:
-        cmd = msg.decode('utf-8').strip().lower()
-        print("MQTT commande recue:", cmd)
-        
-        couleurs = {
-            "rouge": [255, 0, 0],
-            "vert": [0, 255, 0],
-            "bleu": [0, 0, 255],
-            "blanc": [255, 255, 255],
-            "jaune": [255, 255, 0],
-            "orange": [255, 127, 0],
-            "violet": [128, 0, 128],
-            "rose": [255, 192, 203],
-            "cyan": [0, 255, 255],
-            "magenta": [255, 0, 255]
-        }
-        
-        modes_valides = ['eteint', 'couleur', 'degrade', 'arcenciel', 'rave', 'auto', 'respiration', 'meteore', 'stroboscope', 'luminosite']
-        if cmd in modes_valides:
-            config.state["mode"] = cmd
-            config.save_state()
-            print("Mode mis a jour via MQTT:", cmd)
-        elif cmd in couleurs:
-            config.state["color"] = couleurs[cmd]
-            config.state["mode"] = "couleur"
-            config.save_state()
-            print("Couleur et mode mis a jour via MQTT:", cmd, couleurs[cmd])
-    except Exception as e:
-        print("Erreur callback MQTT:", e)
+async def on_power_state_callback(device_id: str, state: bool) -> bool:
+    print(f"SinricPro commande power: {state}")
+    if state:
+        config.state["mode"] = "couleur"
+        # Si la couleur était éteinte, on met du blanc par défaut
+        if config.state["color"] == [0, 0, 0]:
+            config.state["color"] = [255, 255, 255]
+    else:
+        config.state["mode"] = "eteint"
+    config.save_state()
+    return True
 
-def init_mqtt():
-    global mqtt_client, mqtt_subscribed_topic
-    if config.ADAFRUIT_USERNAME == 'VOTRE_NOM_UTILISATEUR' or config.ADAFRUIT_KEY == 'VOTRE_CLE_ACTIVE_IO':
-        print("MQTT non configure (Nom d'utilisateur ou Cle active par defaut).")
-        return False
-    try:
-        client_id = "esp32_leds_" + str(int(time.time()))
-        mqtt_client = MQTTClient(
-            client_id=client_id,
-            server="io.adafruit.com",
-            port=1883,
-            user=config.ADAFRUIT_USERNAME,
-            password=config.ADAFRUIT_KEY,
-            keepalive=60
-        )
-        mqtt_client.set_callback(mqtt_callback)
-        mqtt_client.connect()
-        mqtt_subscribed_topic = config.ADAFRUIT_USERNAME + "/feeds/" + config.ADAFRUIT_FEED
-        mqtt_client.subscribe(mqtt_subscribed_topic)
-        print("Connecte au broker MQTT d'Adafruit IO et abonne a", mqtt_subscribed_topic)
-        return True
-    except Exception as e:
-        print("Erreur connexion MQTT:", e)
-        mqtt_client = None
-        return False
+async def on_brightness_callback(device_id: str, brightness: int) -> bool:
+    print(f"SinricPro commande luminosite: {brightness}")
+    config.state["brightness"] = brightness
+    config.save_state()
+    return True
 
-# Charger la configuration sauvegardee au demarrage
-config.load_state()
+async def on_color_callback(device_id: str, color: dict) -> bool:
+    r = color.get('r', 255)
+    g = color.get('g', 255)
+    b = color.get('b', 255)
+    print(f"SinricPro commande couleur: R={r}, G={g}, B={b}")
+    config.state["color"] = [r, g, b]
+    config.state["mode"] = "couleur"
+    config.save_state()
+    return True
 
-def run_server():
-    global mqtt_client, last_mqtt_check, last_mqtt_ping
-    ip = wifi.connect_wifi()
-    
-    # Premier essai de connexion MQTT au demarrage
-    init_mqtt()
-    
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    s.bind(('', 80))
-    s.listen(5)
-    s.setblocking(False)
-    
-    print('Serveur Web demarre sur http://' + ip)
-    
-    compteurArcEnCiel = 0.0
-    last_frame_time = time.ticks_ms()
-    last_mqtt_check = time.ticks_ms()
-    last_mqtt_ping = time.ticks_ms()
-    
+# --- TÂCHES ASYNCHRONES ---
+
+async def web_server_task(s):
+    print("Tâche Serveur Web démarrée...")
     while True:
         try:
             conn, addr = s.accept()
             conn.settimeout(1.0)
             request = conn.recv(1024).decode('utf-8')
-            
+            if not request:
+                conn.close()
+                continue
+                
             if 'GET /api/etat' in request:
                 response_data = dict(config.state)
                 val_percent = 0
@@ -127,6 +80,7 @@ def run_server():
                     if "vitesse" in data: config.state["vitesse"] = int(data["vitesse"])
                     if "programmations" in data: config.state["programmations"] = data["programmations"]
                     if "multicolore" in data: config.state["multicolore"] = data["multicolore"]
+                    if "brightness" in data: config.state["brightness"] = int(data["brightness"])
                     
                     config.save_state() 
                     conn.send('HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{"status":"ok"}')
@@ -148,35 +102,19 @@ def run_server():
                 
             conn.close()
         except OSError:
-            pass
-            
+            # Pas de connexion entrante, on laisse la main aux autres coroutines
+            await uasyncio.sleep_ms(20)
+        except Exception as e:
+            print("Erreur serveur web:", e)
+            await uasyncio.sleep_ms(20)
+
+async def animations_task():
+    print("Tâche Animations démarrée...")
+    compteurArcEnCiel = 0.0
+    last_frame_time = time.ticks_ms()
+    
+    while True:
         current_time = time.ticks_ms()
-        
-        # Gestion MQTT (toutes les 1 seconde)
-        global mqtt_client, last_mqtt_check, last_mqtt_ping
-        if mqtt_client is not None and time.ticks_diff(current_time, last_mqtt_check) >= 1000:
-            last_mqtt_check = current_time
-            try:
-                mqtt_client.check_msg()
-            except Exception as e:
-                print("Lien MQTT perdu, tentative de reconnexion...", e)
-                mqtt_client = None
-                
-        # Ping MQTT (toutes les 30 secondes pour maintenir la connexion active)
-        if mqtt_client is not None and time.ticks_diff(current_time, last_mqtt_ping) >= 30000:
-            last_mqtt_ping = current_time
-            try:
-                mqtt_client.ping()
-            except Exception as e:
-                print("Erreur Ping MQTT:", e)
-                mqtt_client = None
-
-        # Reconnexion MQTT automatique (toutes les 15 secondes)
-        if mqtt_client is None and config.ADAFRUIT_USERNAME != 'VOTRE_NOM_UTILISATEUR' and time.ticks_diff(current_time, last_mqtt_check) >= 15000:
-            last_mqtt_check = current_time
-            print("Tentative de reconnexion MQTT...")
-            init_mqtt()
-
         vitesse = int(config.state.get("vitesse", 50))
         mode = config.state["mode"]
         
@@ -206,7 +144,56 @@ def run_server():
             
             last_frame_time = current_time
             
-        time.sleep_ms(1)
+        # On dort un minimum pour laisser tourner les tâches réseau
+        await uasyncio.sleep_ms(5)
+
+async def main():
+    # Charger la configuration sauvegardée
+    config.load_state()
+    
+    # Connexion Wi-Fi
+    ip = wifi.connect_wifi()
+    print('Serveur Web disponible sur http://' + ip)
+    
+    # Configuration du socket serveur web (non-bloquant)
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind(('', 80))
+    s.listen(5)
+    s.setblocking(False)
+    
+    # Démarrage des tâches locales
+    uasyncio.create_task(web_server_task(s))
+    uasyncio.create_task(animations_task())
+    
+    # Connexion Sinric Pro (uniquement si configuré)
+    if (config.SINRIC_APP_KEY != 'VOTRE_APP_KEY' and 
+        config.SINRIC_APP_SECRET != 'VOTRE_APP_SECRET' and 
+        config.SINRIC_LIGHT_ID != 'VOTRE_DEVICE_ID'):
+        
+        print("Initialisation de Sinric Pro...")
+        sinricpro = SinricPro()
+        sinricpro_light = SinricProLight(config.SINRIC_LIGHT_ID)
+        
+        # Enregistrement des callbacks
+        sinricpro_light.on_power_state(on_power_state_callback)
+        sinricpro_light.on_brightness(on_brightness_callback)
+        sinricpro_light.on_color(on_color_callback)
+        
+        sinricpro.add_device(sinricpro_light)
+        
+        # Démarre la connexion websocket asynchrone en arrière-plan
+        sinricpro.start(config.SINRIC_APP_KEY, config.SINRIC_APP_SECRET)
+        print("Sinric Pro démarré !")
+    else:
+        print("Sinric Pro non configuré (identifiants par défaut).")
+        
+    # Boucle principale infinie pour maintenir uasyncio actif
+    while True:
+        await uasyncio.sleep(1)
 
 if __name__ == '__main__':
-    run_server()
+    try:
+        uasyncio.run(main())
+    except KeyboardInterrupt:
+        print("Programme arrêté.")

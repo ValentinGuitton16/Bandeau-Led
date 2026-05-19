@@ -20,7 +20,8 @@ state = {
     "gradient": [[0, 0, 255], [255, 0, 0]],
     "vitesse": 50,
     "programmations": [],
-    "multicolore": False
+    "multicolore": False,
+    "brightness": 100
 }
 
 UTC_OFFSET = 7200 # UTC+2 (Heure d'été France)
@@ -58,7 +59,7 @@ def save_state():
     except Exception as e:
         print("Erreur sauvegarde programmations:", e)
 
-# Configuration Adafruit IO pour Google Home
-ADAFRUIT_USERNAME = 'valenting'
-ADAFRUIT_KEY = 'aio_cBtn06Yy6qDKd66xgHrI5Phem5wZ'
-ADAFRUIT_FEED = 'ruban-led'
+# Configuration Sinric Pro pour Google Home
+SINRIC_APP_KEY = '6a0cd8a4c93c9fd0e0f75d48'
+SINRIC_APP_SECRET = 'ebc4aa65-a2e2-45af-a954-6a138d301d2c-8dbda31e-d86f-4b63-9e6f-7548f320dbe8'
+SINRIC_LIGHT_ID = 'e20c19bb-ac3e-40b0-a436-f582b4604a00'
