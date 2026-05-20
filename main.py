@@ -215,6 +215,28 @@ async def main():
         sinricpro = SinricPro()
         sinricpro_light = SinricProLight(config.SINRIC_LIGHT_ID)
         
+        # Interception de l'action custom "setSetting" non gérée par le SDK de base
+        original_handle_request = sinricpro._handle_received_request
+        async def custom_handle_request(message_dict, action):
+            if action == "setSetting":
+                try:
+                    payload = message_dict['payload']
+                    target_device_id = payload['deviceId']
+                    val_dict = payload['value']
+                    setting_id = val_dict.get('settingId')
+                    val = val_dict.get('value')
+                    print(f"SinricPro setting change: device={target_device_id}, setting={setting_id}, value={val}")
+                    success = False
+                    if setting_id == "id_animmode":
+                        success = await on_set_mode_callback(target_device_id, val)
+                    response = sinricpro._get_response_json(message_dict, success, val_dict)
+                    sinricpro.publish_queue.put(response)
+                    return
+                except Exception as e:
+                    print(f"Erreur handle setSetting: {e}")
+            await original_handle_request(message_dict, action)
+        sinricpro._handle_received_request = custom_handle_request
+        
         # Enregistrement des callbacks
         sinricpro_light.on_power_state(on_power_state_callback)
         sinricpro_light.on_brightness(on_brightness_callback)
