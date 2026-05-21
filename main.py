@@ -264,6 +264,21 @@ async def main():
                     return
                 except Exception as e:
                     print(f"Erreur handle setSetting: {e}")
+            elif action == "setMode":
+                try:
+                    payload = message_dict['payload']
+                    target_device_id = payload['deviceId']
+                    val_dict = payload['value']
+                    mode_val = val_dict.get('mode', '')
+                    print(f"SinricPro commande vocale mode: device={target_device_id}, mode={mode_val}")
+                    
+                    success = await on_set_mode_callback(target_device_id, mode_val)
+                    
+                    response = sinricpro._get_response_json(message_dict, success, val_dict)
+                    sinricpro.publish_queue.put(response)
+                    return
+                except Exception as e:
+                    print(f"Erreur handle setMode: {e}")
             await original_handle_request(message_dict, action)
         sinricpro._handle_received_request = custom_handle_request
         
@@ -274,9 +289,6 @@ async def main():
         sinricpro_light.on_color_temperature(on_color_temperature_callback)
         sinricpro_light.on_increase_color_temperature(on_increase_color_temperature_callback)
         sinricpro_light.on_decrease_color_temperature(on_decrease_color_temperature_callback)
-        
-        # Enregistrement du callback de mode (ModeController)
-        sinricpro_light.on_set_mode_callback = on_set_mode_callback
         
         sinricpro.add_device(sinricpro_light)
         
