@@ -187,13 +187,42 @@ async def animations_task():
         # On dort un minimum pour laisser tourner les tâches réseau
         await uasyncio.sleep_ms(5)
 
+async def wifi_monitor_task():
+    print("Tâche Moniteur Wi-Fi démarrée...")
+    import network
+    wlan = network.WLAN(network.STA_IF)
+    
+    while True:
+        if not wlan.isconnected():
+            print("\n[Wi-Fi] Connexion perdue ou absente. Tentative de reconnexion...")
+            wlan.active(True)
+            wlan.connect(wifi.WIFI_SSID, wifi.WIFI_PASSWORD)
+            
+            # On attend jusqu'à 10 secondes pour voir si ça se connecte
+            for _ in range(10):
+                if wlan.isconnected():
+                    print('\n[Wi-Fi] Reconnecté! Nouvelle IP:', wlan.ifconfig()[0])
+                    try:
+                        import ntptime
+                        ntptime.settime()
+                        print("[Wi-Fi] Heure NTP synchronisée.")
+                    except Exception:
+                        pass
+                    break
+                await uasyncio.sleep(1)
+                
+        await uasyncio.sleep(5)  # Vérifie l'état toutes les 5 secondes
+
 async def main():
     # Charger la configuration sauvegardée
     config.load_state()
     
     # Connexion Wi-Fi
     ip = wifi.connect_wifi()
-    print('Serveur Web disponible sur http://' + ip)
+    if ip:
+        print('Serveur Web disponible sur http://' + ip)
+    else:
+        print('Serveur Web en attente de connexion Wi-Fi...')
     
     # Configuration du socket serveur web (non-bloquant)
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -205,6 +234,7 @@ async def main():
     # Démarrage des tâches locales
     uasyncio.create_task(web_server_task(s))
     uasyncio.create_task(animations_task())
+    uasyncio.create_task(wifi_monitor_task())
     
     # Connexion Sinric Pro (uniquement si configuré)
     if (config.SINRIC_APP_KEY != 'VOTRE_APP_KEY' and 
