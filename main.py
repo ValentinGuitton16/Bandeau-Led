@@ -1,309 +1,344 @@
+import json
+import math
 import socket
 import time
-import json
+
 import machine
 import neopixel
+import network
 import uasyncio
-import config
-import wifi
-import animations
-from sinricpro import SinricPro
-from sinricpro.devices.sinricpro_light import SinricProLight
+import urandom
 
-# Correctif pour un bug d'initialisation et de typo du SDK Sinric Pro officiel
-try:
-    SinricProLight.send_color_temperature_event_callback = SinricProLight.set_send_color_temperature_event_callback
-except AttributeError:
-    pass
+# --- CONFIGURATION ---
+WIFI_SSID = "S24 Ultra de Valentin"
+WIFI_PASSWORD = "connexiondeval"
+PIN_LED = 13
+NUM_LEDS = 20
+UTC_OFFSET = 7200
 
-# --- CALLBACKS SINRIC PRO (GOOGLE HOME) ---
+# --- ETAT GLOBAL ---
+state = {
+    "mode": "eteint",
+    "num_leds": NUM_LEDS,
+    "color": [255, 0, 0],
+    "gradient": [[0, 0, 255], [255, 0, 0]],
+    "vitesse": 50,
+    "programmations": [],
+    "multicolore": False,
+    "brightness": 100,
+}
 
-async def on_power_state_callback(device_id: str, state) -> bool:
-    print(f"SinricPro commande power: {state}")
-    is_on = (state == "On" or state is True)
-    if is_on:
-        config.state["mode"] = "couleur"
-        # Si la couleur était éteinte, on met du blanc par défaut
-        if config.state["color"] == [0, 0, 0]:
-            config.state["color"] = [255, 255, 255]
-    else:
-        config.state["mode"] = "eteint"
-    config.save_state()
-    return True
+np = neopixel.NeoPixel(machine.Pin(PIN_LED), state["num_leds"])
+meteore_pos = 0.0
 
-async def on_brightness_callback(device_id: str, brightness: int) -> bool:
-    print(f"SinricPro commande luminosite: {brightness}")
-    config.state["brightness"] = brightness
-    config.save_state()
-    return True
 
-async def on_color_callback(device_id: str, color: dict) -> bool:
-    r = color.get('r', 255)
-    g = color.get('g', 255)
-    b = color.get('b', 255)
-    print(f"SinricPro commande couleur: R={r}, G={g}, B={b}")
-    config.state["color"] = [r, g, b]
-    config.state["mode"] = "couleur"
-    config.save_state()
-    return True
+def load_state():
+    global np
+    try:
+        with open("config.json", "r") as f:
+            state.update(json.load(f))
+            np = neopixel.NeoPixel(machine.Pin(PIN_LED), state["num_leds"])
+    except:
+        pass
 
-async def on_color_temperature_callback(device_id: str, color_temperature: int) -> bool:
-    print(f"SinricPro commande temperature couleur: {color_temperature}K")
-    # Pour un ruban de LEDs RGB simple, on passe en blanc pur
-    config.state["color"] = [255, 255, 255]
-    config.state["mode"] = "couleur"
-    config.save_state()
-    return True
 
-async def on_increase_color_temperature_callback(device_id: str, value) -> bool:
-    print("SinricPro commande augmenter temperature couleur")
-    config.state["color"] = [255, 255, 255]
-    config.state["mode"] = "couleur"
-    config.save_state()
-    return True
+def save_state():
+    try:
+        with open("config.json", "w") as f:
+            json.dump(state, f)
+    except:
+        pass
 
-async def on_decrease_color_temperature_callback(device_id: str, value) -> bool:
-    print("SinricPro commande diminuer temperature couleur")
-    config.state["color"] = [255, 255, 255]
-    config.state["mode"] = "couleur"
-    config.save_state()
-    return True
 
-async def on_set_mode_callback(device_id: str, mode: str) -> bool:
-    print(f"SinricPro commande mode: {mode}")
-    mode_propre = mode.strip().lower()
-    modes_valides = ['eteint', 'couleur', 'degrade', 'arcenciel', 'rave', 'auto', 'respiration', 'meteore', 'stroboscope', 'luminosite']
-    if mode_propre in modes_valides:
-        config.state["mode"] = mode_propre
-        config.save_state()
-        print(f"Mode mis à jour via SinricPro: {mode_propre}")
-        return True
-    return False
+# --- ANIMATIONS ---
+def wheel(pos):
+    pos = 255 - (pos & 255)
+    if pos < 85:
+        return (255 - pos * 3, 0, pos * 3)
+    if pos < 170:
+        return (0, (pos - 85) * 3, 255 - (pos - 85) * 3)
+    return ((pos - 170) * 3, 255 - (pos - 170) * 3, 0)
 
-# --- TÂCHES ASYNCHRONES ---
 
-async def web_server_task(s):
-    print("Tâche Serveur Web démarrée...")
+def update_leds(cnt, ticks):
+    global meteore_pos
+    m = state["mode"]
+    v = state["vitesse"]
+    n = state["num_leds"]
+    c = state["color"]
+
+    if m == "eteint":
+        for i in range(n):
+            np[i] = (0, 0, 0)
+    elif m == "couleur":
+        for i in range(n):
+            np[i] = tuple(c)
+    elif m == "degrade":
+        g = state["gradient"]
+        nombreCouleurs = len(g)
+        segments = nombreCouleurs - 1
+        if segments < 1:
+            segments = 1
+        lps = (n - 1) / segments
+        for i in range(n):
+            idxSeg = min(int(i // lps), segments - 1)
+            ratio = (i - (idxSeg * lps)) / lps if lps > 0 else 0
+            c1, c2 = g[idxSeg], g[idxSeg + 1] if idxSeg + 1 < len(g) else g[idxSeg]
+            np[i] = tuple(int(c1[j] + (c2[j] - c1[j]) * ratio) for j in range(3))
+    elif m == "arcenciel":
+        for i in range(n):
+            idx = int(i * 256 / n + cnt) & 255
+            np[i] = wheel(idx)
+    elif m == "respiration":
+        bri = (math.sin(ticks * (0.0005 + v / 100000.0 * 3)) + 1) / 2
+        base = wheel(int(ticks / 100) & 255) if state["multicolore"] else c
+        for i in range(n):
+            np[i] = tuple(int(x * bri) for x in base)
+    elif m == "meteore":
+        meteore_pos = (meteore_pos + 0.1 + v / 100.0 * 1.5) % n
+        for i in range(n):
+            r, g, b = np[i]
+            np[i] = (int(r * 0.7), int(g * 0.7), int(b * 0.7))
+        head = int(meteore_pos)
+        np[head] = wheel(int(cnt)) if state["multicolore"] else tuple(c)
+    elif m == "stroboscope":
+        delai = max(20, 200 - int(v * 1.8))
+        if (ticks // delai) % 2 == 0:
+            color = wheel(int(ticks / 500) & 255) if state["multicolore"] else tuple(c)
+            for i in range(n):
+                np[i] = color
+        else:
+            for i in range(n):
+                np[i] = (0, 0, 0)
+    elif m == "rave":
+        elif m == "rave":
+            if urandom.getrandbits(8)/255.0 > (0.8 - v/200):
+                np[urandom.getrandbits(16) % n] = (0,0,0)
+            np[urandom.getrandbits(16) % n] = wheel(urandom.getrandbits(8))
+
+        # Luminosité globale
+
+    if state["brightness"] < 100:
+        f = state["brightness"] / 100.0
+        for i in range(n):
+            r, g, b = np[i]
+            np[i] = (int(r * f), int(g * f), int(b * f))
+    np.write()
+
+
+# --- L'INTERFACE HTML ORIGINALE ---
+HTML = """<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Contrôle Bandeau LED</title>
+    <style>
+        body { font-family: 'Segoe UI', sans-serif; text-align: center; background: linear-gradient(135deg, #0f0c29, #302b63, #24243e); color: #fff; padding: 20px; margin: 0; min-height: 100vh; }
+        .zone-simulation { background: rgba(0, 0, 0, 0.4); padding: 30px; border-radius: 15px; border: 1px solid rgba(255, 255, 255, 0.1); margin-bottom: 20px; backdrop-filter: blur(10px); }
+        .ruban-led { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+        .led { width: 18px; height: 18px; border-radius: 50%; background-color: #000; border: 1px solid rgba(255, 255, 255, 0.2); transition: background-color 0.05s, box-shadow 0.05s; }
+        .zone-interface-web { background: rgba(255, 255, 255, 0.05); padding: 25px; border-radius: 15px; border: 1px solid rgba(255, 255, 255, 0.1); box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3); backdrop-filter: blur(12px); max-width: 1000px; margin: auto; }
+        .config-block { background: rgba(0,0,0,0.3); padding: 15px; border-radius: 12px; border: 1px solid rgba(255,255,255,0.05); margin-bottom: 20px; }
+        .grille-modes { display: flex; flex-wrap: wrap; gap: 20px; justify-content: center; margin-top: 25px; }
+        .tuile-mode { background: rgba(0, 0, 0, 0.3); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 16px; padding: 20px 15px; width: 155px; min-height: 175px; display: flex; flex-direction: column; align-items: center; justify-content: space-around; transition: 0.3s; cursor: pointer; box-sizing: border-box; }
+        .tuile-mode.actif { border-color: #ec4899; background: rgba(236, 72, 153, 0.1); box-shadow: 0 0 20px rgba(236, 72, 153, 0.3); transform: scale(1.02); }
+        .tuile-icone { font-size: 3em; }
+        .btn-plus { background: linear-gradient(45deg, #10b981, #34d399); color: white; border: none; border-radius: 8px; padding: 8px 15px; font-weight: bold; cursor: pointer; }
+        .btn-moins { background: linear-gradient(45deg, #ef4444, #f87171); color: white; border: none; border-radius: 8px; padding: 5px 12px; font-weight: bold; cursor: pointer; }
+        .palette-item { display: flex; align-items: center; gap: 10px; margin-bottom: 5px; }
+        .mini-palette { width: 40px; height: 40px; cursor: pointer; border: none; border-radius: 8px; background: none; }
+        .switch { position: relative; display: inline-block; width: 46px; height: 26px; }
+        .switch input { opacity: 0; width: 0; height: 0; }
+        .slider { position: absolute; cursor: pointer; top: 0; left: 0; right: 0; bottom: 0; background-color: rgba(0, 0, 0, 0.5); border: 1px solid rgba(255, 255, 255, 0.2); transition: .4s; border-radius: 34px; }
+        .slider:before { position: absolute; content: ""; height: 18px; width: 18px; left: 3px; bottom: 3px; background-color: #fff; transition: .4s; border-radius: 50%; }
+        input:checked + .slider { background: linear-gradient(90deg, #8b5cf6, #ec4899); border-color: transparent; }
+        input:checked + .slider:before { transform: translateX(20px); }
+        input[type=range] { -webkit-appearance: none; width: 100%; max-width: 200px; background: transparent; }
+        input[type=range]::-webkit-slider-runnable-track { height: 6px; background: rgba(255, 255, 255, 0.2); border-radius: 3px; }
+        input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; height: 20px; width: 20px; border-radius: 50%; background: #ec4899; margin-top: -8px; }
+    </style>
+</head>
+<body>
+    <div class="zone-simulation">
+        <h3 style="margin-top: 0; color: #888;">RENDU DU RUBAN DE LEDS</h3>
+        <div id="conteneur-leds" class="ruban-led"></div>
+    </div>
+
+    <div class="zone-interface-web">
+        <h2>Contrôle du Ruban LED</h2>
+        <div class="config-block">
+            <div style="display: flex; flex-wrap: wrap; justify-content: space-around; gap: 15px;">
+                <div>Vitesse: <input type="range" id="vitesse-slider" onchange="envoyer()"> <span id="aff-v">50%</span></div>
+                <div>Luminosité: <input type="range" id="bri-slider" onchange="envoyer()"> <span id="aff-b">100%</span></div>
+                <div>Multicolore: <label class="switch"><input type="checkbox" id="cb-mc" onchange="envoyer()"><span class="slider"></span></label></div>
+                <div>Couleur: <input type="color" id="c-unique" onchange="envoyer()" style="width:50px; height:35px; cursor:pointer;"></div>
+            </div>
+        </div>
+
+        <div class="grille-modes">
+            <div class="tuile-mode" id="t-eteint" onclick="setM('eteint')"><h3>Éteint</h3><div class="tuile-icone">🌑</div></div>
+            <div class="tuile-mode" id="t-couleur" onclick="setM('couleur')"><h3>Fixe</h3><div class="tuile-icone">🎨</div></div>
+            <div class="tuile-mode" id="t-degrade" onclick="setM('degrade')" style="width: auto; min-width: 160px;">
+                <h3>Dégradé</h3>
+                <div id="zone-degrade" style="margin: 10px 0;"></div>
+                <button class="btn-plus" onclick="addC(); event.stopPropagation();">+ Ajouter</button>
+            </div>
+            <div class="tuile-mode" id="t-arcenciel" onclick="setM('arcenciel')"><h3>Arc-en-ciel</h3><div class="tuile-icone">🌈</div></div>
+            <div class="tuile-mode" id="t-respiration" onclick="setM('respiration')"><h3>Respiration</h3><div class="tuile-icone">🫁</div></div>
+            <div class="tuile-mode" id="t-meteore" onclick="setM('meteore')"><h3>Météore</h3><div class="tuile-icone">🌠</div></div>
+            <div class="tuile-mode" id="t-stroboscope" onclick="setM('stroboscope')"><h3>Strobo</h3><div class="tuile-icone">🚨</div></div>
+            <div class="tuile-mode" id="t-rave" onclick="setM('rave')"><h3>Rave</h3><div class="tuile-icone">⚡</div></div>
+            <div class="tuile-mode" id="t-luminosite" onclick="setM('luminosite')"><h3>Auto-Lum</h3><div class="tuile-icone">☀️</div></div>
+        </div>
+    </div>
+
+    <script>
+        let state = {mode:'eteint', vitesse:50, color:[255,0,0], gradient:[[0,0,255],[255,0,0]], multicolore:false, brightness:100, num_leds:20};
+
+        function setM(m){ state.mode = m; envoyer(); }
+
+        function addC(){ state.gradient.push([255,255,255]); buildPal(); setM('degrade'); }
+        function remC(i){ if(state.gradient.length > 2){ state.gradient.splice(i,1); buildPal(); setM('degrade'); } }
+        function upC(i, hex){
+            state.gradient[i] = [parseInt(hex.slice(1,3),16), parseInt(hex.slice(3,5),16), parseInt(hex.slice(5,7),16)];
+            setM('degrade');
+        }
+
+        function buildPal(){
+            const z = document.getElementById('zone-degrade');
+            z.innerHTML = "";
+            state.gradient.forEach((c, i) => {
+                const hex = "#" + c.map(x=>x.toString(16).padStart(2,'0')).join('');
+                z.innerHTML += `<div class="palette-item" onclick="event.stopPropagation();">
+                    <input type="color" value="${hex}" class="mini-palette" onchange="upC(${i}, this.value)">
+                    <button class="btn-moins" onclick="remC(${i}); event.stopPropagation();">-</button>
+                </div>`;
+            });
+        }
+
+        function envoyer(){
+            state.vitesse = parseInt(document.getElementById('vitesse-slider').value);
+            state.brightness = parseInt(document.getElementById('bri-slider').value);
+            state.multicolore = document.getElementById('cb-mc').checked;
+            let c = document.getElementById('c-unique').value;
+            state.color = [parseInt(c.slice(1,3),16), parseInt(c.slice(3,5),16), parseInt(c.slice(5,7),16)];
+
+            document.getElementById('aff-v').innerText = state.vitesse + "%";
+            document.getElementById('aff-b').innerText = state.brightness + "%";
+
+            fetch('/api/etat', {method:'POST', body:JSON.stringify({
+                mode: state.mode,
+                vitesse: state.vitesse,
+                brightness: state.brightness,
+                multicolore: state.multicolore,
+                couleurUnique: state.color,
+                listeCouleursDegrade: state.gradient
+            })});
+            updUI();
+        }
+
+        function updUI(){
+            document.querySelectorAll('.tuile-mode').forEach(t => t.classList.remove('actif'));
+            const t = document.getElementById('t-' + state.mode);
+            if(t) t.classList.add('actif');
+
+            // Simulation simple
+            const c = document.getElementById('conteneur-leds');
+            if(c.children.length === 0){
+                for(let i=0; i<state.num_leds; i++) c.innerHTML += '<div class="led"></div>';
+            }
+        }
+
+        fetch('/api/etat').then(r=>r.json()).then(d=>{
+            state.mode = d.mode; state.vitesse = d.vitesse; state.brightness = d.brightness;
+            state.color = d.color; state.gradient = d.gradient; state.multicolore = d.multicolore;
+            state.num_leds = d.num_leds;
+
+            document.getElementById('vitesse-slider').value = d.vitesse;
+            document.getElementById('bri-slider').value = d.brightness;
+            document.getElementById('cb-mc').checked = d.multicolore;
+            document.getElementById('c-unique').value = "#" + d.color.map(x=>x.toString(16).padStart(2,'0')).join('');
+
+            buildPal();
+            updUI();
+        });
+    </script>
+</body>
+</html>"""
+
+
+async def web_server():
+    s = socket.socket()
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind(("", 80))
+    s.listen(1)
+    s.setblocking(False)
     while True:
         try:
             conn, addr = s.accept()
-            conn.settimeout(1.0)
-            request = conn.recv(1024).decode('utf-8')
-            if not request:
-                conn.close()
-                continue
-                
-            if 'GET /api/etat' in request:
-                response_data = dict(config.state)
-                val_percent = 0
-                if config.adc is not None:
-                    try:
-                        val_percent = int((config.adc.read() / 4095.0) * 100)
-                    except:
-                        pass
-                response_data["lux"] = val_percent
-                conn.send('HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n' + json.dumps(response_data))
-            elif 'POST /api/etat' in request:
-                try:
-                    body_start = request.find('\r\n\r\n') + 4
-                    body = request[body_start:]
+            conn.settimeout(0.5)
+            try:
+                req = conn.recv(1024).decode()
+                if "POST /api/etat" in req:
+                    body = req.split("\r\n\r\n")[1]
                     data = json.loads(body)
-                    
-                    if "mode" in data: config.state["mode"] = data["mode"]
-                    if "nombreDeLeds" in data: 
-                        new_num = int(data["nombreDeLeds"])
-                        if new_num != config.state["num_leds"]:
-                            config.state["num_leds"] = new_num
-                            config.np = neopixel.NeoPixel(machine.Pin(config.PIN_LED), config.state["num_leds"])
-                    if "couleurUnique" in data: config.state["color"] = data["couleurUnique"]
-                    if "listeCouleursDegrade" in data: config.state["gradient"] = data["listeCouleursDegrade"]
-                    if "vitesse" in data: config.state["vitesse"] = int(data["vitesse"])
-                    if "programmations" in data: config.state["programmations"] = data["programmations"]
-                    if "multicolore" in data: config.state["multicolore"] = data["multicolore"]
-                    if "brightness" in data: config.state["brightness"] = int(data["brightness"])
-                    
-                    config.save_state() 
-                    conn.send('HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{"status":"ok"}')
-                except Exception as e:
-                    print("Erreur JSON:", e)
-                    conn.send('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n')
-            else:
-                conn.send('HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n')
-                try:
-                    with open('index.html', 'r', encoding='utf-8') as f:
-                        while True:
-                            chunk = f.read(512)
-                            if not chunk:
-                                break
-                            conn.sendall(chunk.encode('utf-8'))
-                except Exception as e:
-                    print("Erreur fichier index.html:", e)
-                    conn.sendall(b"Erreur: Fichier index.html introuvable. Veuillez le televerser.")
-                
+                    if "mode" in data:
+                        state["mode"] = data["mode"]
+                    if "vitesse" in data:
+                        state["vitesse"] = int(data["vitesse"])
+                    if "brightness" in data:
+                        state["brightness"] = int(data["brightness"])
+                    if "multicolore" in data:
+                        state["multicolore"] = data["multicolore"]
+                    if "couleurUnique" in data:
+                        state["color"] = data["couleurUnique"]
+                    if "listeCouleursDegrade" in data:
+                        state["gradient"] = data["listeCouleursDegrade"]
+                    save_state()
+                    conn.sendall('HTTP/1.1 200 OK\r\n\r\n{"ok":true}')
+                elif "GET /api/etat" in req:
+                    conn.sendall(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
+                        + json.dumps(state)
+                    )
+                else:
+                    conn.sendall(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n" + HTML
+                    )
+            except:
+                pass
             conn.close()
-        except OSError:
-            # Pas de connexion entrante, on laisse la main aux autres coroutines
-            await uasyncio.sleep_ms(20)
-        except Exception as e:
-            print("Erreur serveur web:", e)
-            await uasyncio.sleep_ms(20)
+        except:
+            await uasyncio.sleep_ms(10)
 
-async def animations_task():
-    print("Tâche Animations démarrée...")
-    compteurArcEnCiel = 0.0
-    last_frame_time = time.ticks_ms()
-    
-    while True:
-        current_time = time.ticks_ms()
-        vitesse = int(config.state.get("vitesse", 50))
-        mode = config.state["mode"]
-        
-        delaiProchainFrame = 50
-        if mode == "arcenciel":
-            delaiProchainFrame = max(10, int(60 - (vitesse / 2)))
-        elif mode == "rave":
-            delaiProchainFrame = max(5, int(50 - (vitesse / 2)))
-        elif mode == "respiration":
-            delaiProchainFrame = 30
-        elif mode == "meteore":
-            delaiProchainFrame = max(10, int(40 - (vitesse / 3)))
-        elif mode == "stroboscope":
-            delaiProchainFrame = max(20, 200 - int(vitesse * 1.8))
-        elif mode == "luminosite":
-            delaiProchainFrame = 100
-        elif mode == "auto":
-            delaiProchainFrame = 1000 
-            
-        if time.ticks_diff(current_time, last_frame_time) >= delaiProchainFrame:
-            animations.update_leds(compteurArcEnCiel, current_time)
-            
-            pas = 0.2 + (vitesse / 100.0) * 8
-            compteurArcEnCiel = (compteurArcEnCiel + pas)
-            if compteurArcEnCiel >= 256:
-                compteurArcEnCiel -= 256
-            
-            last_frame_time = current_time
-            
-        # On dort un minimum pour laisser tourner les tâches réseau
-        await uasyncio.sleep_ms(5)
 
-async def wifi_monitor_task():
-    print("Tâche Moniteur Wi-Fi démarrée...")
-    import network
-    wlan = network.WLAN(network.STA_IF)
-    
+async def anim_task():
+    cnt = 0.0
     while True:
-        if not wlan.isconnected():
-            print("\n[Wi-Fi] Connexion perdue ou absente. Tentative de reconnexion...")
-            wlan.active(True)
-            wlan.connect(wifi.WIFI_SSID, wifi.WIFI_PASSWORD)
-            
-            # On attend jusqu'à 10 secondes pour voir si ça se connecte
-            for _ in range(10):
-                if wlan.isconnected():
-                    print('\n[Wi-Fi] Reconnecté! Nouvelle IP:', wlan.ifconfig()[0])
-                    try:
-                        import ntptime
-                        ntptime.settime()
-                        print("[Wi-Fi] Heure NTP synchronisée.")
-                    except Exception:
-                        pass
-                    break
-                await uasyncio.sleep(1)
-                
-        await uasyncio.sleep(5)  # Vérifie l'état toutes les 5 secondes
+        update_leds(cnt, time.ticks_ms())
+        v = state["vitesse"]
+        cnt = (cnt + 0.2 + v / 100.0 * 8) % 256
+        # Ajustement du délai selon le mode pour fluidité
+        await uasyncio.sleep_ms(20)
+
 
 async def main():
-    # Charger la configuration sauvegardée
-    config.load_state()
-    
-    # Connexion Wi-Fi
-    ip = wifi.connect_wifi()
-    if ip:
-        print('Serveur Web disponible sur http://' + ip)
-    else:
-        print('Serveur Web en attente de connexion Wi-Fi...')
-    
-    # Configuration du socket serveur web (non-bloquant)
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    s.bind(('', 80))
-    s.listen(5)
-    s.setblocking(False)
-    
-    # Démarrage des tâches locales
-    uasyncio.create_task(web_server_task(s))
-    uasyncio.create_task(animations_task())
-    uasyncio.create_task(wifi_monitor_task())
-    
-    # Connexion Sinric Pro (uniquement si configuré)
-    if (config.SINRIC_APP_KEY != 'VOTRE_APP_KEY' and 
-        config.SINRIC_APP_SECRET != 'VOTRE_APP_SECRET' and 
-        config.SINRIC_LIGHT_ID != 'VOTRE_DEVICE_ID'):
-        
-        print("Initialisation de Sinric Pro...")
-        sinricpro = SinricPro()
-        sinricpro_light = SinricProLight(config.SINRIC_LIGHT_ID)
-        
-        # Interception de l'action custom "setSetting" non gérée par le SDK de base
-        original_handle_request = sinricpro._handle_received_request
-        async def custom_handle_request(message_dict, action):
-            if action == "setSetting":
-                try:
-                    payload = message_dict['payload']
-                    target_device_id = payload['deviceId']
-                    val_dict = payload['value']
-                    setting_id = val_dict.get('settingId')
-                    val = val_dict.get('value')
-                    print(f"SinricPro setting change: device={target_device_id}, setting={setting_id}, value={val}")
-                    success = False
-                    if setting_id == "id_animmode":
-                        success = await on_set_mode_callback(target_device_id, val)
-                    response = sinricpro._get_response_json(message_dict, success, val_dict)
-                    sinricpro.publish_queue.put(response)
-                    return
-                except Exception as e:
-                    print(f"Erreur handle setSetting: {e}")
-            elif action == "setMode":
-                try:
-                    payload = message_dict['payload']
-                    target_device_id = payload['deviceId']
-                    val_dict = payload['value']
-                    mode_val = val_dict.get('mode', '')
-                    print(f"SinricPro commande vocale mode: device={target_device_id}, mode={mode_val}")
-                    
-                    success = await on_set_mode_callback(target_device_id, mode_val)
-                    
-                    response = sinricpro._get_response_json(message_dict, success, val_dict)
-                    sinricpro.publish_queue.put(response)
-                    return
-                except Exception as e:
-                    print(f"Erreur handle setMode: {e}")
-            await original_handle_request(message_dict, action)
-        sinricpro._handle_received_request = custom_handle_request
-        
-        # Enregistrement des callbacks
-        sinricpro_light.on_power_state(on_power_state_callback)
-        sinricpro_light.on_brightness(on_brightness_callback)
-        sinricpro_light.on_color(on_color_callback)
-        sinricpro_light.on_color_temperature(on_color_temperature_callback)
-        sinricpro_light.on_increase_color_temperature(on_increase_color_temperature_callback)
-        sinricpro_light.on_decrease_color_temperature(on_decrease_color_temperature_callback)
-        
-        sinricpro.add_device(sinricpro_light)
-        
-        # Démarre la connexion websocket asynchrone en arrière-plan
-        sinricpro.start(config.SINRIC_APP_KEY, config.SINRIC_APP_SECRET, enable_log=True)
-        print("Sinric Pro démarré !")
-    else:
-        print("Sinric Pro non configuré (identifiants par défaut).")
-        
-    # Boucle principale infinie pour maintenir uasyncio actif
+    load_state()
+    w = network.WLAN(network.STA_IF)
+    w.active(True)
+    w.connect(WIFI_SSID, WIFI_PASSWORD)
+    while not w.isconnected():
+        await uasyncio.sleep(1)
+    print("IP:", w.ifconfig()[0])
+    uasyncio.create_task(web_server())
+    uasyncio.create_task(anim_task())
     while True:
         await uasyncio.sleep(1)
 
-if __name__ == '__main__':
+
+if __name__ == "__main__":
     try:
         uasyncio.run(main())
-    except KeyboardInterrupt:
-        print("Programme arrêté.")
+    except:
+        pass
